@@ -1,17 +1,23 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using MusicLyricApp.Core.Utils;
 using MusicLyricApp.Models;
 using NLog;
 
 namespace MusicLyricApp.Core.Service.Music;
 
-public class NetEaseMusicApi(Func<string> cookieFunc) : MusicCacheableApi
+public class NetEaseMusicApi : MusicCacheableApi
 {
     private readonly Logger _logger = LogManager.GetCurrentClassLogger();
         
-    private readonly NetEaseMusicNativeApi _api = new(cookieFunc);
+    private readonly NetEaseMusicNativeApi _api;
+
+    public NetEaseMusicApi(Func<string> cookieFunc, NetEaseMusicNativeApi? api = null)
+    {
+        _api = api ?? new NetEaseMusicNativeApi(cookieFunc);
+    }
 
     protected override SearchSourceEnum Source0()
     {
@@ -22,7 +28,7 @@ public class NetEaseMusicApi(Func<string> cookieFunc) : MusicCacheableApi
     {
         var resp = _api.GetPlaylist(playlistId);
 
-        if (resp.Code == 200)
+        if (resp.Code == 200 && resp.Playlist != null)
         {
             var songIds = resp.Playlist.TrackIds.Select(e => e.Id.ToString()).ToArray();
 
@@ -56,7 +62,7 @@ public class NetEaseMusicApi(Func<string> cookieFunc) : MusicCacheableApi
     protected override ResultVo<AlbumVo> GetAlbumVo0(string albumId)
     {
         var resp = _api.GetAlbum(albumId);
-        if (resp.Code == 200)
+        if (resp.Code == 200 && resp.Album != null)
         {
             // cache song
             GlobalCache.DoCache(Source(), CacheType.NET_EASE_SONG, value => value.Id, resp.Songs);
@@ -94,10 +100,10 @@ public class NetEaseMusicApi(Func<string> cookieFunc) : MusicCacheableApi
                 {
                     Id = song.Id,
                     DisplayId = songId,
-                    Pics = song.Al.PicUrl,
+                    Pics = song.Al?.PicUrl ?? string.Empty,
                     Name = song.Name,
                     Singer = song.Ar.Select(e => e.Name).ToArray(),
-                    Album = song.Al.Name,
+                    Album = song.Al?.Name ?? string.Empty,
                     Duration = song.Dt,
                     PublishDate = song.PublishTime > 0
                         ? GlobalUtils.FormatDate(song.PublishTime).Split(' ')[0]
@@ -147,7 +153,7 @@ public class NetEaseMusicApi(Func<string> cookieFunc) : MusicCacheableApi
         {
             if (resp.Yrc != null)
             {
-                vo.Lyric = VerbatimLyricUtils.DealVerbatimLyric4NetEaseMusic(resp.Yrc.Lyric);
+                vo.Lyric = VerbatimLyricUtils.DealVerbatimLyric4NetEaseMusic(WebUtility.HtmlDecode(resp.Yrc.Lyric));
             }
             // not support translate && Transliteration in common mode
         }
@@ -155,15 +161,15 @@ public class NetEaseMusicApi(Func<string> cookieFunc) : MusicCacheableApi
         {
             if (resp.Lrc != null)
             {
-                vo.Lyric = resp.Lrc.Lyric;
+                vo.Lyric = WebUtility.HtmlDecode(resp.Lrc.Lyric);
             }
             if (resp.Tlyric != null)
             {
-                vo.TranslateLyric = resp.Tlyric.Lyric;
+                vo.TranslateLyric = WebUtility.HtmlDecode(resp.Tlyric.Lyric);
             }
             if (resp.Romalrc != null)
             {
-                vo.TransliterationLyric = resp.Romalrc.Lyric;
+                vo.TransliterationLyric = WebUtility.HtmlDecode(resp.Romalrc.Lyric);
             }
         }
 

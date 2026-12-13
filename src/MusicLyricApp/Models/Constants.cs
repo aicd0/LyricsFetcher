@@ -2,7 +2,9 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Linq;
 using Avalonia.Controls;
+using MusicLyricApp.Core.Localization;
 
 namespace MusicLyricApp.Models;
 
@@ -12,19 +14,60 @@ public static class Constants
     private const string ConfigFileName = "MusicLyricAppSetting.json";
 
     /// <summary>
+    /// Folder for the settings and the search cache instead of the user's own, when set: a portable copy, a test,
+    /// or screenshots taken with a clean profile.
+    /// </summary>
+    public const string DataDirVariable = "MUSICLYRICAPP_DATA_DIR";
+
+    /// <summary>
     /// 获取用户配置文件的完整路径，确保目录存在。
     /// </summary>
     public static string GetConfigFilePath()
     {
-        string basePath = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-
         // macOS/Linux 会自动转换为 ~/Library/Application Support 或 ~/.config
-        string configDir = Path.Combine(basePath, AppFolderName);
+        var configDir = Environment.GetEnvironmentVariable(DataDirVariable) is { Length: > 0 } custom
+            ? Path.GetFullPath(custom)
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), AppFolderName);
 
         // 确保目录存在
         Directory.CreateDirectory(configDir);
 
         return Path.Combine(configDir, ConfigFileName);
+    }
+
+    /// <summary>
+    /// Where file logs go, following each platform's convention instead of the program folder, which may be
+    /// read-only (Program Files, /opt) or a signed .app bundle:
+    /// Windows <c>%LOCALAPPDATA%\MusicLyricApp\logs</c> (logs do not roam with the profile),
+    /// macOS <c>~/Library/Logs/MusicLyricApp</c> (shown by Console.app),
+    /// Linux <c>$XDG_STATE_HOME/MusicLyricApp/logs</c>, falling back to <c>~/.local/state</c>.
+    /// The folder is created by the logger when it first writes.
+    /// </summary>
+    public static string GetLogFolderPath() => ResolveLogFolderPath(
+        OperatingSystem.IsWindows() ? LogPlatform.Windows :
+        OperatingSystem.IsMacOS() ? LogPlatform.MacOS : LogPlatform.Linux,
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        Environment.GetEnvironmentVariable("XDG_STATE_HOME"));
+
+    public enum LogPlatform { Windows, MacOS, Linux }
+
+    public static string ResolveLogFolderPath(LogPlatform platform, string home, string localAppData,
+        string? xdgStateHome)
+    {
+        switch (platform)
+        {
+            case LogPlatform.Windows:
+                return Path.Combine(localAppData, AppFolderName, "logs");
+            case LogPlatform.MacOS:
+                return Path.Combine(home, "Library", "Logs", AppFolderName);
+            default:
+                // The XDG spec ignores relative values.
+                var stateHome = !string.IsNullOrWhiteSpace(xdgStateHome) && Path.IsPathRooted(xdgStateHome)
+                    ? xdgStateHome
+                    : Path.Combine(home, ".local", "state");
+                return Path.Combine(stateHome, AppFolderName, "logs");
+        }
     }
 
     public static string GetDefaultSearchCacheFolderPath()
@@ -33,35 +76,22 @@ public static class Constants
         return Path.Combine(configDir, "cache");
     }
 
-    public static WindowIcon GetIcon(string name)
-    {
-        var assembly = Assembly.GetExecutingAssembly();
-        var resourceName = "MusicLyricApp.Resources." + name + ".ico";
-
-        using var stream = assembly.GetManifestResourceStream(resourceName);
-        
-        return new WindowIcon(stream);
-    }
-
     public const int BatchQuerySize = 300;
+
+    /// <summary>Default and upper bound for how many cached songs the download manager restores at startup.</summary>
+    public const int DefaultStartupCacheLoadLimit = 500;
+    public const int MaxStartupCacheLoadLimit = 5000;
 
     public const int SleepMsBetweenBatchQuery = 500;
 
     public static class HelpTips
     {
-        public const string Prefix = "【提示区】";
-
         public enum TypeEnum
         {
             /// <summary>
             /// 默认实例
             /// </summary>
             DEFAULT,
-
-            /// <summary>
-            /// 时间戳设置
-            /// </summary>
-            TIME_STAMP_SETTING,
 
             /// <summary>
             /// 输出设置
@@ -71,40 +101,28 @@ public static class Constants
 
         public static string GetContent(TypeEnum typeEnum)
         {
-            var list = new List<string> { Prefix };
+            var list = new List<string> { "Help.Prefix" };
 
             switch (typeEnum)
             {
-                case TypeEnum.TIME_STAMP_SETTING:
-                    list.Add("您可自行调整『LRC/SRT 时间戳』配置，系统预设的元变量有：");
-                    list.Add("HH -> 小时，采用 24 小时制，结果为 0 ~ 23");
-                    list.Add("mm -> 分钟，输出区间 [0,59]");
-                    list.Add("ss -> 秒，输出区间 [0,59]");
-                    list.Add("S -> 毫秒，仅保留一位，输出区间 [0,9]");
-                    list.Add("SS -> 毫秒，仅保留两位，输出区间 [0,99]");
-                    list.Add("SSS -> 毫秒，输出区间 [0,999]");
-                    list.Add("当毫秒的占位符为 S 或 SS 时，『毫秒截位规则』配置生效");
-                    break;
                 case TypeEnum.OUTPUT_SETTING:
-                    list.Add("您可自行调整『保存文件名』配置，系统预设的元变量有：");
-                    list.Add("${id} -> 歌曲 ID");
-                    list.Add("${index} -> 歌曲位于搜索结果中的索引序号");
-                    list.Add("${name} -> 歌曲名");
-                    list.Add("${singer} -> 歌手名");
-                    list.Add("${album} -> 专辑名");
-                    list.Add("-----");
-                    list.Add("系统预设函数：");
-                    list.Add("$fillLength(content,symbol,length)");
-                    list.Add("长度填充，其中 content 表示操作的内容，symbol 表示填充的内容，length 表示填充的长度。" +
-                             "例如 $fillLength(${index},0,3) 表示对于 ${index} 的结果，长度填充到 3 位，使用 0 填充" +
-                             "【即 1 -> 001, 12 -> 012, 123 -> 123, 1234 -> 1234】");
+                    list.Add("Help.Output.Intro");
+                    list.Add("Help.Output.Id");
+                    list.Add("Help.Output.Index");
+                    list.Add("Help.Output.Name");
+                    list.Add("Help.Output.Singer");
+                    list.Add("Help.Output.Album");
+                    list.Add("Help.Output.Separator");
+                    list.Add("Help.Output.Functions");
+                    list.Add("Help.Output.FillFunction");
+                    list.Add("Help.Output.FillDescription");
                     break;
                 case TypeEnum.DEFAULT:
                 default:
                     break;
             }
 
-            return string.Join(Environment.NewLine + Environment.NewLine, list);
+            return string.Join(Environment.NewLine + Environment.NewLine, list.Select(LocalizationService.Get));
         }
     }
 }

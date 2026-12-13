@@ -6,6 +6,7 @@ using System.Net;
 using System.Threading.Tasks;
 using MusicLyricApp.Core.Service.Music;
 using MusicLyricApp.Core.Utils;
+using MusicLyricApp.Core.Localization;
 using MusicLyricApp.Models;
 using MusicLyricApp.ViewModels;
 using NLog;
@@ -13,17 +14,41 @@ using SearchParamViewModel = MusicLyricApp.ViewModels.SearchParamViewModel;
 
 namespace MusicLyricApp.Core.Service;
 
-public class SearchService(SettingBean settingBean) : ISearchService
+public class SearchService : ISearchService
 {
     private readonly Logger _logger = LogManager.GetCurrentClassLogger();
 
-    private readonly Dictionary<SearchSourceEnum, IMusicApi> _api = new()
+    private readonly IReadOnlyDictionary<SearchSourceEnum, IMusicApi> _api;
+
+    public SearchService(SettingBean settingBean,
+        IReadOnlyDictionary<SearchSourceEnum, IMusicApi>? musicApis = null)
     {
-        { SearchSourceEnum.QQ_MUSIC, new QQMusicApi(() => settingBean.Config.QQMusicCookie) },
-        { SearchSourceEnum.NET_EASE_MUSIC, new NetEaseMusicApi(() => settingBean.Config.NetEaseCookie) }
-    };
+        _api = musicApis ?? new Dictionary<SearchSourceEnum, IMusicApi>
+        {
+            { SearchSourceEnum.QQ_MUSIC, new QQMusicApi(() => settingBean.Config.QQMusicCookie) },
+            { SearchSourceEnum.NET_EASE_MUSIC, new NetEaseMusicApi(() => settingBean.Config.NetEaseCookie) },
+            { SearchSourceEnum.SODA_MUSIC, new SodaMusicApi(() => SodaMusicDeviceId(settingBean)) }
+        };
+    }
 
     public int LastLocalCacheHitCount { get; private set; }
+
+    private static readonly object SodaDeviceIdLock = new();
+
+    /// <summary>汽水音乐设备号：配置里没有时生成一个，随设置一起保存。</summary>
+    public static string SodaMusicDeviceId(SettingBean settingBean)
+    {
+        lock (SodaDeviceIdLock)
+        {
+            var config = settingBean.Config;
+            if (string.IsNullOrWhiteSpace(config.SodaMusicDeviceId) || !GlobalUtils.CheckNum(config.SodaMusicDeviceId))
+            {
+                config.SodaMusicDeviceId = SodaMusicNativeApi.NewDeviceId();
+            }
+
+            return config.SodaMusicDeviceId;
+        }
+    }
 
     public IMusicApi GetMusicApi(SearchSourceEnum searchSource)
     {
@@ -44,7 +69,7 @@ public class SearchService(SettingBean settingBean) : ISearchService
         foreach (var input in inputs)
         {
             var searchSong =
-                GlobalUtils.CheckInputId(input, searchParam.SelectedSearchSource, searchParam.SelectedSearchType);
+                GlobalUtils.CheckInputId(input, searchParam.SearchSource.Value, searchParam.SearchType.Value);
             var musicApi = GetMusicApi(searchSong.SearchSource);
 
             switch (searchSong.SearchType)
@@ -142,7 +167,7 @@ public class SearchService(SettingBean settingBean) : ISearchService
                     songResult = new ResultVo<SaveVo>(saveVo);
                     LocalSongCacheService.SaveCache(settingBean, searchSourcePair.Key, songId, saveVo);
                 }
-                catch (WebException ex)
+                catch (Exception ex) when (ex is WebException or System.Net.Http.HttpRequestException or TaskCanceledException)
                 {
                     _logger.Error(ex, "SearchBySongId network error, songId: {SongId}, delay: {Delay}", songId,
                         NetworkUtils.GetWebRoundtripTime(50));
@@ -177,25 +202,23 @@ public class SearchService(SettingBean settingBean) : ISearchService
             var saveVo = resDict[songId].Assert().Data;
 
             searchResult.SaveVoMap.Add(songId, saveVo);
+            searchResult.NotifySongsChanged();
 
             // render UI
             var lyricVo = saveVo.LyricVo;
 
+            var parts = lyricVo.IsEmpty() ? new List<string>() : await LyricUtils.GetOutputContent(lyricVo, settingBean);
+            searchResult.OutputPartCount = Math.Max(1, parts.Count);
             searchResult.ConsoleOutput = lyricVo.IsEmpty()
                 ? ErrorMsgConst.LRC_NOT_EXIST
-                : GlobalUtils.MergeStr(await LyricUtils.GetOutputContent(lyricVo, settingBean));
+                : GlobalUtils.MergeStr(parts);
             searchResult.Singer = string.Join(settingBean.Config.SingerSeparator, saveVo.SongVo.Singer);
             searchResult.Album = saveVo.SongVo.Album;
             searchResult.SongName = saveVo.SongVo.Name;
             var duration = TimeSpan.FromMilliseconds(saveVo.SongVo.Duration);
             searchResult.SongDuration = $"{(int)duration.TotalMinutes:00}:{duration.Seconds:00}";
             searchResult.PublishDate = saveVo.SongVo.PublishDate;
-            searchResult.SongSource = saveVo.LyricVo.SearchSource switch
-            {
-                SearchSourceEnum.NET_EASE_MUSIC => "网易云",
-                SearchSourceEnum.QQ_MUSIC => "QQ音乐",
-                _ => saveVo.LyricVo.SearchSource.ToString()
-            };
+            searchResult.SetSongSource(saveVo.LyricVo.SearchSource);
         }
         else
         {
@@ -218,9 +241,21 @@ public class SearchService(SettingBean settingBean) : ISearchService
         var searchType = settingBean.Param.SearchType;
         if (settingBean.Config.AggregatedBlurSearch)
         {
-            foreach (var searchSource in Enum.GetValues<SearchSourceEnum>())
+            foreach (var searchSource in Enum.GetValues<SearchSourceEnum>().Where(_api.ContainsKey))
             {
-                var one = GetMusicApi(searchSource).Search(keyword, searchType);
+                ResultVo<SearchResultVo> one;
+                try
+                {
+                    one = GetMusicApi(searchSource).Search(keyword, searchType);
+                }
+                catch (Exception ex) when (ex is WebException or System.Net.Http.HttpRequestException
+                                               or TaskCanceledException or Newtonsoft.Json.JsonException)
+                {
+                    // One provider being down (Soda Music uses unofficial endpoints) must not fail the others.
+                    _logger.Warn(ex, "Aggregated fuzzy search skipped {Source}", searchSource);
+                    continue;
+                }
+
                 if (one.IsSuccess())
                 {
                     resultVoList.Add(one.Data);
@@ -250,8 +285,8 @@ public class SearchService(SettingBean settingBean) : ISearchService
         // 判断是否是目录
         if (Directory.Exists(inputText))
         {
-            var searchSource = searchParamView.SelectedSearchSource;
-            var searchType = searchParamView.SelectedSearchType;
+            var searchSource = searchParamView.SearchSource.Value;
+            var searchType = searchParamView.SearchType.Value;
 
             foreach (var filePath in Directory.EnumerateFiles(inputText))
             {

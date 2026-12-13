@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -6,6 +6,7 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MusicLyricApp.Core;
+using MusicLyricApp.Core.Localization;
 using MusicLyricApp.Core.Utils;
 using MusicLyricApp.Models;
 
@@ -17,11 +18,24 @@ public partial class FormatConvertViewModel : ViewModelBase
         EnumDisplayHelper.GetEnumDisplayCollection<OutputFormatEnum>();
 
     [ObservableProperty] private EnumDisplayHelper.EnumDisplayItem<OutputFormatEnum> _sourceFormatItem;
-    [ObservableProperty] private EnumDisplayHelper.EnumDisplayItem<OutputFormatEnum> _targetFormatItem;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(OutputLanguage))]
+    private EnumDisplayHelper.EnumDisplayItem<OutputFormatEnum> _targetFormatItem;
+
+    /// <summary>The result's file type beside its title ("lrc" or "srt"), following the output format.</summary>
+    public string OutputLanguage => TargetFormatItem.Value.ToDescription().ToLowerInvariant();
 
     [ObservableProperty] private string _inputText = "";
-    [ObservableProperty] private string _outputText = "";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasOutput))]
+    private string _outputText = "";
+
     [ObservableProperty] private string _tipMessage = "";
+
+    /// <summary>True when <see cref="TipMessage"/> reports a failed conversion rather than progress.</summary>
+    [ObservableProperty] private bool _isTipError;
+
+    public bool HasOutput => !string.IsNullOrEmpty(OutputText);
 
     private readonly SettingBean _settingBean;
     private readonly DispatcherTimer _debounceTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
@@ -59,7 +73,8 @@ public partial class FormatConvertViewModel : ViewModelBase
         (SourceFormatItem, TargetFormatItem) = (TargetFormatItem, SourceFormatItem);
         (InputText, OutputText) = (OutputText, InputText);
         RequestDebouncedConvert();
-        TipMessage = "已交换输入输出格式。";
+        IsTipError = false;
+        TipMessage = LocalizationService.Get("Status.Format.Swapped");
     }
 
     private void RequestDebouncedConvert()
@@ -70,6 +85,7 @@ public partial class FormatConvertViewModel : ViewModelBase
 
     private void TryConvert()
     {
+        IsTipError = false;
         try
         {
             if (string.IsNullOrWhiteSpace(InputText))
@@ -82,29 +98,30 @@ public partial class FormatConvertViewModel : ViewModelBase
             if (SourceFormatItem.Value == TargetFormatItem.Value)
             {
                 OutputText = InputText;
-                TipMessage = "源格式和目标格式一致，已直接输出。";
+                TipMessage = LocalizationService.Get("Status.Format.SameFormat");
                 return;
             }
 
             if (SourceFormatItem.Value == OutputFormatEnum.LRC && TargetFormatItem.Value == OutputFormatEnum.SRT)
             {
                 OutputText = ConvertLrcTextToSrt(InputText);
-                TipMessage = "转换成功：LRC -> SRT";
+                TipMessage = LocalizationService.Get("Status.Format.LrcToSrt");
                 return;
             }
 
             if (SourceFormatItem.Value == OutputFormatEnum.SRT && TargetFormatItem.Value == OutputFormatEnum.LRC)
             {
                 OutputText = SrtUtils.SrtToLrc(InputText, _settingBean.Config.LrcTimestampFormat, _settingBean.Config.DotType);
-                TipMessage = "转换成功：SRT -> LRC";
+                TipMessage = LocalizationService.Get("Status.Format.SrtToLrc");
                 return;
             }
 
-            throw new MusicLyricException("暂不支持该格式转换");
+            throw new MusicLyricException(LocalizationService.Get("Status.Format.Unsupported"));
         }
         catch (Exception ex)
         {
-            TipMessage = $"转换失败：{ex.Message}";
+            IsTipError = true;
+            TipMessage = LocalizationService.Format("Status.Format.Failed", ex.Message);
         }
     }
 

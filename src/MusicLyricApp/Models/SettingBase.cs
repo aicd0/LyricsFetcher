@@ -1,6 +1,5 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.Linq;
 
 namespace MusicLyricApp.Models;
@@ -15,10 +14,8 @@ public enum NetworkProxyModeEnum
 
 public enum FileConflictStrategyEnum
 {
-    [Description("覆盖同名文件")]
     OVERWRITE = 0,
 
-    [Description("自动追加编号")]
     APPEND_NUMBER = 1
 }
 
@@ -31,6 +28,9 @@ public class SettingBean
 
 public class ConfigBean
 {
+    /// <summary>UI language, stored independently from functional settings.</summary>
+    public string Language = "zh-CN";
+
     /// <summary>
     /// LRC 歌词时间戳格式
     /// </summary>
@@ -94,6 +94,11 @@ public class ConfigBean
     public bool ConfirmBeforeExit = true;
 
     /// <summary>
+    /// 是否写入文件日志
+    /// </summary>
+    public bool EnableFileLogging = true;
+
+    /// <summary>
     /// 保存时跳过纯音乐
     /// </summary>
     public bool IgnorePureMusicInSave = true;
@@ -129,6 +134,11 @@ public class ConfigBean
     public bool DownloadCoverAndSongLinkOnSave = false;
 
     /// <summary>
+    /// 是否保存搜索记录：开启时搜索结果缓存到本地并在启动时恢复到下载管理；关闭时不读写缓存（#347）
+    /// </summary>
+    public bool SearchCacheEnabled = true;
+
+    /// <summary>
     /// 本地搜索缓存目录
     /// </summary>
     public string SearchCacheFolderPath = "";
@@ -137,6 +147,11 @@ public class ConfigBean
     /// 本地搜索缓存最大大小（MB）
     /// </summary>
     public int SearchCacheMaxSizeMb = 128;
+
+    /// <summary>
+    /// 启动时从本地搜索缓存加载到下载管理的歌曲数量上限（最新的优先），0 表示不加载
+    /// </summary>
+    public int SearchCacheStartupLoadLimit = Constants.DefaultStartupCacheLoadLimit;
 
     /// <summary>
     /// 代理模式
@@ -177,6 +192,11 @@ public class ConfigBean
     /// 网易云音乐 Cookie
     /// </summary>
     public string NetEaseCookie = "";
+
+    /// <summary>
+    /// 汽水音乐游客设备号，首次使用时生成，之后一直复用
+    /// </summary>
+    public string SodaMusicDeviceId = "";
 
     public readonly TransConfigBean TransConfig = new();
 

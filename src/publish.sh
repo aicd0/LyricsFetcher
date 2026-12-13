@@ -1,16 +1,27 @@
 #!/bin/bash
 set -e
 
-echo "🧹 Cleaning previous publish output..."
-rm -rf publish/*
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$script_dir"
 
 if [ -z "$1" ]; then
   echo "❌ Usage: $0 <version>"
-  echo "👉 Example: ./build-all.sh 1.2.3"
+  echo "👉 Example: ./publish.sh 8.0.0"
   exit 1
 fi
 
-version="$1"
+version="${1#v}"
+# The version is stamped into the app (window title, update check) as well as the archive names, so it must be a
+# plain version number the project file can take.
+if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "❌ Version must look like 8.0.0, got: $1"
+  exit 1
+fi
+
+# Only clean once the arguments are known to be good, so a typo does not delete the last build.
+echo "🧹 Cleaning previous publish output..."
+rm -rf publish/*
+
 app_name="MusicLyricApp"
 project_path="./MusicLyricApp/MusicLyricApp.csproj"
 output_root="publish"
@@ -90,6 +101,7 @@ for target in "${targets[@]}"; do
     -p:PublishSingleFile=true \
     -p:ApplicationIcon=Resources\\app-logo.ico \
     -p:IncludeNativeLibrariesForSelfExtract=true \
+    -p:Version="$version" \
     -o "$output_dir"
 
   if [[ "$target" == win-* ]]; then
@@ -122,8 +134,13 @@ for target in "${targets[@]}"; do
       tar -czf "$output_root/$archive_name" -C "$output_dir" .
     fi
   elif [[ "$target" == osx-* ]]; then
-    archive_name="${app_name}-${version}-${target}-mid.tar.gz"
-    tar -czf "$output_root/$archive_name" -C "$output_dir" .
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+      archive_name="${app_name}-${version}-${target}.tar.gz"
+      bash "$script_dir/package-macos-app.sh" "$version" "$target" "$output_dir" "$output_root"
+    else
+      archive_name="${app_name}-${version}-${target}-mid.tar.gz"
+      tar -czf "$output_root/$archive_name" -C "$output_dir" .
+    fi
   else
     archive_name="${app_name}-${version}-${target}.tar.gz"
     tar -czf "$output_root/$archive_name" -C "$output_dir" .
@@ -136,4 +153,5 @@ for target in "${targets[@]}"; do
 done
 
 echo -e "\n✅ All targets published and compressed."
-echo "💡 To package macOS .app, copy the -mid tar.gz files to a macOS machine and run: ./build-macos-app.sh $version"
+echo "💡 If built outside macOS, copy the -mid tar.gz files into this project's src/publish on a Mac and run: bash build-macos-app.sh $version"
+echo "💡 Only upload the final macOS tar.gz archives containing .app bundles, not the -mid archives."
